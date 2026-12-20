@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
-import type { AgentName, AgentStatus, BlenderStatus, ChatItem, Cut, Frame, ServerEvent, Settings } from "./types";
+import type { AgentName, AgentStatus, BlenderStatus, ChatItem, Cut, Frame, ServerEvent, Settings, UsageMap } from "./types";
 
 const SETTINGS_KEY = "sakuga.settings.v1";
-const DEFAULT_SETTINGS: Settings = { provider: "gemini", model: "", api_key: "", ollama_url: "http://localhost:11434" };
+const DEFAULT_SETTINGS: Settings = { provider: "gemini", model: "", api_key: "", ollama_url: "http://localhost:11434", skip_critic: true };
 
 export function loadSettings(): Settings {
   try {
@@ -63,6 +63,8 @@ function reducer(s: State, a: Action): State {
       return { ...s, frames: e.images, framesMock: e.mock };
     case "review":
       return { ...s, items: [...s.items, { kind: "review", id: nid(), approved: e.approved, score: e.score, issues: e.issues }] };
+    case "throttle":
+      return { ...s, items: [...s.items, { kind: "note", id: nid(), level: "info", text: `Rate limit: waiting ${e.wait}s for ${e.model} (RPM cap)…` }] };
     case "error":
       return { ...s, items: [...s.items, { kind: "note", id: nid(), level: "error", text: e.text + (e.traceback ? `\n${e.traceback}` : "") }] };
     case "idle":
@@ -76,6 +78,7 @@ export function useSakuga() {
   const [state, dispatch] = useReducer(reducer, initial);
   const [status, setStatus] = useState<BlenderStatus>({ connected: false, mock: true });
   const [wsUp, setWsUp] = useState(false);
+  const [usage, setUsage] = useState<UsageMap>({});
   const ws = useRef<WebSocket | null>(null);
 
   // Blender status polling
@@ -97,6 +100,11 @@ export function useSakuga() {
     };
   }, []);
 
+  // Usage snapshot (also pushed live over the WebSocket after every LLM call)
+  useEffect(() => {
+    fetch("/api/usage").then((r) => r.json()).then((u) => setUsage(u as UsageMap)).catch(() => undefined);
+  }, []);
+
   // WebSocket with auto-reconnect
   useEffect(() => {
     let closed = false;
@@ -106,7 +114,11 @@ export function useSakuga() {
       const sock = new WebSocket(`${proto}://${location.host}/ws/chat`);
       ws.current = sock;
       sock.onopen = () => setWsUp(true);
-      sock.onmessage = (m) => dispatch({ t: "event", e: JSON.parse(m.data as string) as ServerEvent });
+      sock.onmessage = (m) => {
+        const e = JSON.parse(m.data as string) as ServerEvent;
+        if (e.type === "usage") setUsage(e.usage);
+        dispatch({ t: "event", e });
+      };
       sock.onclose = () => {
         setWsUp(false);
         if (!closed) timer = setTimeout(connect, 1500);
@@ -145,5 +157,5 @@ export function useSakuga() {
     return j.ok;
   }, []);
 
-  return { state, status, wsUp, send, cancel, revert, refreshPreview, clear: () => dispatch({ t: "clear" }) };
+  return { state, status, wsUp, usage, send, cancel, revert, refreshPreview, clear: () => dispatch({ t: "clear" }) };
 }
