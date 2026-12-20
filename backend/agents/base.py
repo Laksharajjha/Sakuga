@@ -1,13 +1,31 @@
 """Shared agent plumbing: event emitter type, tool dispatch, self-correcting executor."""
 from __future__ import annotations
 
+from contextvars import ContextVar
 from typing import Any, Awaitable, Callable
 
 import tools
 from llm_providers import LLMSettings, Message, complete, extract_json
 
 Emit = Callable[[dict], Awaitable[None]]
-MAX_RETRIES = 3
+MAX_RETRIES_PER_TURN = 2  # shared by ALL steps in a turn so a broken bpy script can't drain daily quota
+_retries_left: ContextVar[list[int]] = ContextVar("retries_left")
+
+
+def start_turn() -> None:
+    """Reset the per-turn retry budget (call at the start of each turn, inside the turn's task)."""
+    _retries_left.set([MAX_RETRIES_PER_TURN])
+
+
+def _take_retry() -> bool:
+    budget = _retries_left.get(None)
+    if budget is None:
+        budget = [MAX_RETRIES_PER_TURN]
+        _retries_left.set(budget)
+    if budget[0] <= 0:
+        return False
+    budget[0] -= 1
+    return True
 
 TOOL_DOC = """Tools you may call (each step is {"tool": ..., "args": {...}, "note": "why"}):
 - apply_anime_style: args {"helper": <name>, "params": {...}} with helper in
@@ -44,7 +62,8 @@ async def run_steps(agent: str, steps: list[dict], settings: LLMSettings, emit: 
     results = []
     for i, step in enumerate(steps):
         tool, args = step["tool"], step.get("args", {})
-        for attempt in range(MAX_RETRIES + 1):
+        attempt = 0
+        while True:
             await emit({"type": "tool_call", "agent": agent, "tool": tool, "args": args,
                         "code": args.get("code") if tool == "execute_bpy" else None,
                         "note": step.get("note", ""), "attempt": attempt, "index": i})
@@ -55,13 +74,15 @@ async def run_steps(agent: str, steps: list[dict], settings: LLMSettings, emit: 
             if res["ok"]:
                 results.append(res)
                 break
-            if attempt == MAX_RETRIES:
+            if not _take_retry():
                 await emit({"type": "log", "agent": agent, "level": "error",
-                            "text": f"Giving up on step {i + 1} after {MAX_RETRIES} retries."})
+                            "text": f"Giving up on step {i + 1}: per-turn retry budget "
+                                    f"({MAX_RETRIES_PER_TURN}) is used up to protect your daily LLM quota."})
                 results.append(res)
                 break
+            attempt += 1
             await emit({"type": "log", "agent": agent, "level": "warn",
-                        "text": f"Step failed, self-correcting (retry {attempt + 1}/{MAX_RETRIES})…"})
+                        "text": f"Step failed, self-correcting (retry {attempt} this turn, max {MAX_RETRIES_PER_TURN})…"})
             try:
                 raw = await complete(settings, [
                     Message("system", "You fix failing Blender tool calls. " + TOOL_DOC.split("Reply with")[0]
