@@ -26,7 +26,12 @@ async def run(settings: LLMSettings, director_plan: dict, frames: list[int], emi
         await emit({"type": "log", "agent": "critic", "level": "info",
                     "text": "Mock mode: skipping vision review (Blender not connected)."})
         return {"approved": True, "issues": [], "mock": True}
-    vision = settings.resolved().vision
+    if settings.skip_critic:
+        await emit({"type": "log", "agent": "critic", "level": "info",
+                    "text": "Vision Critic skipped (opt-in; disable 'Skip Vision Critic' in Model settings to enable)."})
+        return {"approved": True, "issues": [], "skipped": True}
+    settings = settings.for_critic()  # Gemini -> dedicated vision model with its own tight quota
+    vision = settings.vision
     msg = Message("user", f"Director plan: {json.dumps(director_plan)}\nFrames in order: {frames}"
                   + ("" if vision else "\n(Model has no vision; judge from the plan only.)"), images=images)
     review = extract_json(await complete(settings, [Message("system", SYSTEM), msg]))
