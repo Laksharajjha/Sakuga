@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type { Settings } from "../types";
 
 const MODELS: Record<Settings["provider"], string> = {
-  gemini: "gemini-2.5-flash",
+  gemini: "gemini-3.5-flash-lite",
   openai: "gpt-4o",
   anthropic: "claude-sonnet-4-5",
   ollama: "llama3.1 (use llava / llama3.2-vision for the Critic)",
@@ -45,7 +45,13 @@ export default function SettingsModal({ open, settings, onClose, onSave }: Props
         </div>
 
         <label className="mb-1 block text-[11px] uppercase tracking-wider text-muted">Model</label>
-        <input className={`${field} mb-3 font-mono`} placeholder={MODELS[draft.provider]} value={draft.model} onChange={(e) => set("model", e.target.value)} />
+        <input className={`${field} mb-3 font-mono`} placeholder={MODELS[draft.provider]} list={draft.provider === "gemini" ? "gemini-models" : undefined} value={draft.model} onChange={(e) => set("model", e.target.value)} />
+
+        <datalist id="gemini-models">
+          <option value="gemini-3.5-flash-lite" />
+          <option value="gemini-3.1-flash-lite" />
+          <option value="gemma-4-31b" />
+        </datalist>
 
         {draft.provider === "ollama" ? (
           <>
@@ -58,6 +64,14 @@ export default function SettingsModal({ open, settings, onClose, onSave }: Props
             <input type="password" autoComplete="off" className={`${field} mb-3 font-mono`} placeholder="Leave empty to use backend/.env" value={draft.api_key} onChange={(e) => set("api_key", e.target.value)} />
           </>
         )}
+
+        <label className="mt-1 flex cursor-pointer items-start gap-3 rounded-md border border-line bg-bg p-3">
+          <input type="checkbox" className="mt-0.5 h-4 w-4 accent-[#F5C518]" checked={draft.skip_critic} onChange={(e) => set("skip_critic", e.target.checked)} />
+          <span>
+            <span className="block text-sm">Skip Vision Critic</span>
+            <span className="block text-xs text-muted">ON by default. The critic uses a vision model with a very small daily quota (gemini-3.8-flash: 18 requests/day). Turn off to enable it.</span>
+          </span>
+        </label>
 
         <div className="mt-4 flex justify-end gap-2">
           <button className="btn" onClick={onClose}>Cancel</button>
