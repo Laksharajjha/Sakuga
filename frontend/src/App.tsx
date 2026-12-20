@@ -8,11 +8,12 @@ import { loadSettings, saveSettings, useSakuga } from "./useSakuga";
 import type { Cut, Settings } from "./types";
 
 export default function App() {
-  const { state, status, wsUp, send, cancel, revert, refreshPreview } = useSakuga();
+  const { state, status, wsUp, usage, send, cancel, revert, refreshPreview } = useSakuga();
   const [settings, setSettings] = useState<Settings>(loadSettings);
   const [showSettings, setShowSettings] = useState(false);
   const [cuts, setCuts] = useState<Cut[]>([{ id: 1, name: "Cut 01", start: 1, end: 24 }]);
   const [activeId, setActiveId] = useState(1);
+  const activeModel = settings.model || (settings.provider === "gemini" ? "gemini-3.5-flash-lite" : "");
   const active = useMemo(() => cuts.find((c) => c.id === activeId) ?? cuts[0], [cuts, activeId]);
 
   const newCut = useCallback(() => {
@@ -43,7 +44,7 @@ export default function App() {
 
   return (
     <div className="flex h-full flex-col">
-      <TopBar status={status} wsUp={wsUp} providerLabel={`${settings.provider}${settings.model ? ` · ${settings.model}` : ""}`} onOpenSettings={() => setShowSettings(true)} onRevert={() => void revert()} />
+      <TopBar status={status} wsUp={wsUp} providerLabel={`${settings.provider}${settings.model ? ` · ${settings.model}` : ""}`} activeModel={activeModel} usage={usage[activeModel]} onOpenSettings={() => setShowSettings(true)} onRevert={() => void revert()} />
       <main className="grid min-h-0 flex-1 grid-cols-[400px_1fr]">
         <ChatPanel items={state.items} agents={state.agents} running={state.running} onSend={(t) => send(t, active, settings)} onCancel={cancel} />
         <FramePreview frames={state.frames} mock={state.framesMock} fps={24} onRefresh={doRefresh} />
