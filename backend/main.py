@@ -16,7 +16,9 @@ load_dotenv()
 import tools  # noqa: E402
 from agents import critic_agent, director, motion_agent, scene_agent  # noqa: E402
 from blender_client import client  # noqa: E402
+from agents import base as agent_base  # noqa: E402
 from llm_providers import DEFAULT_MODELS, LLMError, LLMSettings  # noqa: E402
+from rate_limiter import tracker  # noqa: E402
 
 log = logging.getLogger("sakuga")
 app = FastAPI(title="Sakuga", version="0.1.0")
@@ -32,12 +34,13 @@ class SettingsIn(BaseModel):
     model: str = ""
     api_key: str = ""
     ollama_url: str = "http://localhost:11434"
+    skip_critic: bool = True
 
 
 def _public_settings() -> dict:
     r = _settings.resolved()
     return {"provider": r.provider, "model": r.model, "ollama_url": r.ollama_url,
-            "has_key": bool(r.api_key), "defaults": DEFAULT_MODELS}
+            "has_key": bool(r.api_key), "skip_critic": r.skip_critic, "defaults": DEFAULT_MODELS}
 
 
 @app.get("/api/health")
@@ -53,6 +56,12 @@ async def blender_status():
             "hint": None if info else "Start the server from Blender's N-panel > Sakuga. Running in offline preview mode."}
 
 
+@app.get("/api/usage")
+async def usage():
+    """Per-model usage: {model: {requests_today, max_rpd, requests_last_min, max_rpm, ...}}."""
+    return tracker.snapshot()
+
+
 @app.get("/api/settings")
 async def get_settings():
     return _public_settings()
@@ -61,7 +70,7 @@ async def get_settings():
 @app.post("/api/settings")
 async def set_settings(body: SettingsIn):
     global _settings
-    _settings = LLMSettings(body.provider, body.model, body.api_key, body.ollama_url)
+    _settings = LLMSettings(body.provider, body.model, body.api_key, body.ollama_url, body.skip_critic)
     return _public_settings()
 
 
@@ -87,6 +96,8 @@ def _frames_for(start: int, end: int) -> list[int]:
 
 
 async def run_turn(ws: WebSocket, prompt: str, settings: LLMSettings, cut: dict) -> None:
+    agent_base.start_turn()
+
     async def emit(ev: dict) -> None:
         await ws.send_json(ev)
 
@@ -138,10 +149,15 @@ async def ws_chat(ws: WebSocket):
             s = msg.get("settings") or {}
             settings = LLMSettings(s.get("provider") or _settings.provider, s.get("model", ""),
                                    s.get("api_key", "") or _settings.api_key,
-                                   s.get("ollama_url") or _settings.ollama_url)
+                                   s.get("ollama_url") or _settings.ollama_url,
+                                   bool(s.get("skip_critic", True)))
             cut = msg.get("cut") or {"start": 1, "end": 24}
 
+            async def on_usage(ev: dict) -> None:  # usage + throttle events after every LLM call
+                await ws.send_json(ev)
+
             async def guarded():
+                tracker.add_listener(on_usage)
                 try:
                     await run_turn(ws, msg.get("prompt", ""), settings, cut)
                 except asyncio.CancelledError:
@@ -153,6 +169,7 @@ async def ws_chat(ws: WebSocket):
                     await ws.send_json({"type": "error", "text": f"{type(e).__name__}: {e}",
                                         "traceback": traceback.format_exc()})
                 finally:
+                    tracker.remove_listener(on_usage)
                     try:
                         await ws.send_json({"type": "idle"})
                     except Exception:  # socket closed
